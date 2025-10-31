@@ -10,4 +10,9 @@ runs
 weights
 test_linear.py
 test_timesformer.py
-
+public_test_videos/*
+cross_efficient_vit.pth
+efficient_vit.pth
+MINTIME_XC_Extractor_checkpoint30
+MINTIME_XC_Model_checkpoint30
+sneh-test.mp4

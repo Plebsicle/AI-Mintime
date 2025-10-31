@@ -1,4 +1,3 @@
-
 import argparse
 import cv2
 import numpy as np
@@ -36,7 +35,9 @@ SIZE_EMB_DICT = [(1+i*RANGE_SIZE, (i+1)*RANGE_SIZE) if i != 0 else (0, RANGE_SIZ
 
 def detect_faces(video_path, detector_cls: Type[VideoFaceDetector], opt):
     # Init the face detector
-    detector = face_detector.__dict__[detector_cls](device=opt.gpu_id)
+    # THIS FIX WAS ALREADY APPLIED:
+    device_str = "cpu" if opt.gpu_id == -1 else opt.gpu_id
+    detector = face_detector.__dict__[detector_cls](device=device_str)
 
     # Read the video and its information
     dataset = VideoDataset([video_path])
@@ -147,13 +148,17 @@ def cluster_faces(crops, valid_cluster_size_ratio = 0.20, similarity_threshold =
     crops_images = [row[1] for row in crops]
     
     # Extract the embeddings
+    # THIS FIX IS APPLIED (using global 'device'):
     embeddings_extractor = InceptionResnetV1(pretrained='vggface2').eval().to(device)
     faces = [preprocess_images(face) for face in crops_images]
     faces = np.stack([np.uint8(face) for face in faces])
     faces = torch.as_tensor(faces)
     faces = faces.permute(0, 3, 1, 2).float()
     faces = fixed_image_standardization(faces)
-    face_recognition_input = faces.cuda()
+    
+    # THIS IS THE LINE 157 FIX:
+    face_recognition_input = faces.to(device)
+    
     embeddings = []
     embeddings = embeddings_extractor(face_recognition_input).detach().cpu().numpy()
 
@@ -303,7 +308,7 @@ def generate_masks(video_path, identities, discarded_faces, num_frames, image_si
             identity_size_embeddings = np.concatenate((identity_size_embeddings, np.zeros(diff)))
             identity_images.extend([np.zeros((image_size, image_size, 3), dtype=np.uint8) for i in range(diff)])
             mask.extend([1 if i < max_faces - diff else 0 for i in range(max_faces)])
-            images_frames.extend([max(images_frames) for i in range(diff)])
+            images_frames.extend([max(images_frames) if images_frames else 0 for i in range(diff)]) # Added check for empty images_frames
         else: # Otherwise all the faces are valid
             mask.extend([1 for i in range(max_faces)])
 
@@ -378,24 +383,28 @@ def predict(video_path, clustered_faces, config, opt, discarded_faces = None):
     features_extractor = torch.nn.DataParallel(features_extractor)
     model = torch.nn.DataParallel(model)
 
-    # Move into GPU
+    # Move to the correct device (CPU or GPU)
     features_extractor = features_extractor.to(device)    
     model = model.to(device)
     features_extractor.eval()
     model.eval()
 
     if os.path.exists(opt.model_weights):
-        model.load_state_dict(torch.load(opt.model_weights))
+        # Load weights onto the correct device
+        model.load_state_dict(torch.load(opt.model_weights, map_location=device))
     else:
         raise Exception("No checkpoint loaded for the model.")    
     
     identities, discarded_faces  = get_sorted_identities(clustered_faces, discarded_faces)
     videos, size_embeddings, mask, identities_mask, positions, tokens_per_identity = generate_masks(video_path, identities, discarded_faces, config["model"]["num-frames"], config["model"]["image-size"], config["model"]["num-patches"])
     b, f, h, w, c = videos.shape
+    
+    # Move tensors to the correct device
     videos = videos.to(device)    
     identities_mask = identities_mask.to(device)
     mask = mask.to(device)
     positions = positions.to(device)
+    size_embeddings = size_embeddings.to(device) # Added this line
     
 
     with torch.no_grad():
@@ -454,7 +463,7 @@ def generate_output_video(video_path, pred, identity_attentions, aggregated_atte
                 
                 xmin, ymin, xmax, ymax = [int(b * 2) for b in identity_bbox]
                 if pred > 0.5:
-                    red = 255 * identity_attentions[identity_index]
+                    red = 255 * (identity_attentions[identity_index] if identity_attentions else 1.0) # Added check
                     green = 255 - red
 
                     if red > green:
@@ -491,7 +500,7 @@ if __name__ == "__main__":
     parser.add_argument('--random_state', default=42, type=int,
                         help='Random state value')
     parser.add_argument('--gpu_id', default=0, type=int,
-                        help='ID of GPU to be used')
+                        help='ID of GPU to be used, -1 for CPU') # Updated help string
     parser.add_argument('--workers', default=1, type=int,
                         help='Number of data loader workers.')
     parser.add_argument('--config', type=str, 
@@ -509,11 +518,37 @@ if __name__ == "__main__":
 
     opt = parser.parse_args()
     print(opt)
+
+    # --- THIS IS THE MAIN FIX ---
+    # 1. Define the device based on the user's flag FIRST.
+    if opt.gpu_id == -1:
+        device = torch.device("cpu")
+        print("Running on CPU.")
+    else:
+        # Only set up CUDA if the user requested a GPU.
+        # This avoids the `cudaGetDeviceCount` error on systems without a valid driver.
+        try:
+            os.environ["CUDA_VISIBLE_DEVICES"] = str(opt.gpu_id)
+            device = torch.device("cuda")
+            torch.cuda.set_device(opt.gpu_id)
+            torch.backends.cudnn.deterministic = True
+            torch.cuda.manual_seed(opt.random_state)
+            print(f"Running on GPU: {opt.gpu_id}")
+        except Exception as e:
+            print(f"Failed to initialize CUDA with gpu_id {opt.gpu_id}: {e}")
+            print("Falling back to CPU.")
+            device = torch.device("cpu")
+            opt.gpu_id = -1 # Force the rest of the script to see CPU
     
-    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # 2. Set global seeds
+    random.seed(opt.random_state)
+    torch.manual_seed(opt.random_state)
+    np.random.seed(opt.random_state)
+    
+    # 3. Load config
     with open(opt.config, 'r') as ymlfile:
         config = yaml.safe_load(ymlfile)
+    # --- END OF MAIN FIX ---
 
     # Check for integrity
     if config['model']['num-frames'] != 8 and config['model']['num-frames'] != 16:
@@ -522,15 +557,7 @@ if __name__ == "__main__":
     if not os.path.exists(opt.video_path):
         raise Exception("Invalid video path.")
  
-
-    # Setup CUDA settings
-    torch.cuda.set_device(opt.gpu_id) 
-    torch.backends.cudnn.deterministic = True
-    random.seed(opt.random_state)
-    torch.manual_seed(opt.random_state)
-    torch.cuda.manual_seed(opt.random_state)
-    np.random.seed(opt.random_state)
-
+    # (The old, problematic setup block from lines 526-549 has been replaced)
 
     print("Detecting faces...")
     bboxes_dict = detect_faces(opt.video_path, opt.detector_type, opt)
@@ -547,6 +574,7 @@ if __name__ == "__main__":
     '''
     
     print("Clustering faces...")
+    # The 'cluster_faces' function will now use the global 'device' we defined.
     clustered_faces = cluster_faces(crops)
     print("Faces clustering completed.")
 

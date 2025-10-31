@@ -40,9 +40,10 @@ class FacenetDetector(VideoFaceDetector):
     def __init__(self, device="cuda:0") -> None:
         super().__init__()
         self.detector =  MTCNN(
+            keep_all=True,
             device=device,
-            thresholds=[0.85, 0.95, 0.95],
-            margin=0,
+            thresholds=[0.4, 0.5, 0.5],  # <-- Lower these values
+            margin=0
         )
 
     def _detect_faces(self, frames) -> List:

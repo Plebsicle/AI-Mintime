@@ -70,12 +70,12 @@ def process_videos(videos, detector_cls: Type[VideoFaceDetector], opt):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--list_file', default="../../datasets/ForgeryNet/Validation/video_list.txt", type=str,
+    parser.add_argument('--list_file', default="../Validation/video_list_train.txt", type=str,
                         help='Video List txt file path)')
     parser.add_argument('--data_path', type=str,
-                        help='Data directory', default='../../datasets/ForgeryNet/Validation/video')
+                        help='Data directory', default='../public_test_videos/public/videos')
     parser.add_argument('--output_path', type=str,
-                        help='Output directory', default='../../datasets/ForgeryNet/Validation/boxes')
+                        help='Output directory', default='../Validation/boxes')
     parser.add_argument("--detector_type", help="type of the detector", default="FacenetDetector",
                         choices=["FacenetDetector"])
     parser.add_argument('--gpu_id', default=0, type=int,
@@ -94,7 +94,8 @@ def main():
     column_names = [i for i in range(0, max(col_count))]
     df = pd.read_csv(opt.list_file, sep=' ', names=column_names)   
     videos_paths = df.values.tolist()
-    videos_paths = list(dict.fromkeys([os.path.join(opt.data_path, os.path.dirname(row[1].split(" ")[0]), "video.mp4") for row in videos_paths]))
+    videos_paths = [os.path.join(opt.data_path, os.path.basename(row[1])) for row in videos_paths]
+
     
     # Ignore already extracted videos to improve speed
     excluded_videos = []

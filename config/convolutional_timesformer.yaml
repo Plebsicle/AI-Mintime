@@ -9,6 +9,7 @@ training:
 
 
 model:
+  max-identities: 10
   image-size: 224
   patch-size: 1
   num-classes: 1
